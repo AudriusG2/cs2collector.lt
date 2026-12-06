@@ -30,8 +30,20 @@ function cors(origin) {
   };
 }
 
-async function visitorId(day, request, salt) {
-  const ip = request.headers.get("cf-connecting-ip") ?? "";
+/**
+ * Svetainė (Vercel, src/proxy.ts) persiunčia užklausas /api/stats/* čia, todėl
+ * cf-connecting-ip tada būna Vercel serverio IP. Tikrąjį lankytojo IP svetainė atsiunčia
+ * x-client-ip antraštėje kartu su slaptu PROXY_KEY — be teisingo rakto ja nepasitikim.
+ */
+function clientIp(request, env) {
+  const key = request.headers.get("x-proxy-key");
+  if (env.PROXY_KEY && key && key === env.PROXY_KEY) return request.headers.get("x-client-ip") ?? "";
+  return request.headers.get("cf-connecting-ip") ?? "";
+}
+
+async function visitorId(day, request, env) {
+  const salt = env.SALT ?? "cs2collector";
+  const ip = clientIp(request, env);
   const ua = request.headers.get("user-agent") ?? "";
   const data = new TextEncoder().encode(`${day}|${ip}|${ua}|${salt}`);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
@@ -56,7 +68,7 @@ async function stats(db, day) {
 async function hit(db, request, env, day) {
   const ua = request.headers.get("user-agent") ?? "";
   if (!ua || BOT_UA.test(ua)) return; // robotų neskaičiuojam
-  const id = await visitorId(day, request, env.SALT ?? "cs2collector");
+  const id = await visitorId(day, request, env);
   const ins = await db.prepare("INSERT OR IGNORE INTO visitors (day, id) VALUES (?, ?)").bind(day, id).run();
   const isNew = ins.meta.changes > 0 ? 1 : 0;
   await db.batch([

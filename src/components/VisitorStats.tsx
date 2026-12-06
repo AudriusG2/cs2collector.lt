@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { formatNum } from "@/lib/format";
 
-// Lankytoju skaitiklio adresas (Cloudflare Worker, stats/ katalogas). Viesas, ne slaptas.
-export const STATS_URL =
-  process.env.NEXT_PUBLIC_STATS_URL?.replace(/\/$/, "") || "https://cs2collector-stats.girgzdysaudrius.workers.dev";
+// Lankytoju skaitiklis (Cloudflare Worker, stats/ katalogas) pasiekiamas per svetaine:
+// /api/stats/* src/proxy.ts perduoda Workeriui.
+const STATS_URL = "/api/stats";
 
 type Stats = { today: number; record: { day: string; count: number } | null; total: number };
 

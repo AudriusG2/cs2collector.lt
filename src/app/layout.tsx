@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { connection } from "next/server";
 import { CurrencyProvider, CurrencySelect } from "@/components/Currency";
 import { VisitorStats } from "@/components/VisitorStats";
 import { loadRates } from "@/lib/rates";
@@ -37,6 +38,9 @@ const NAV: { href: string; label: string; short?: string }[] = [
 ];
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Kiekvienas puslapis renderinamas uzklausos metu: tik taip Next gali iterpti nauja
+  // CSP nonce (src/proxy.ts) i savo <script>. Statiniai puslapiai nonce neturetu.
+  await connection();
   const rates = await loadRates();
   return (
     <html lang="lt">

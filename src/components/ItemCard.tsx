@@ -13,12 +13,10 @@ export function ItemCard({ item }: { item: Item }) {
     >
       <span
         aria-hidden
-        className="absolute inset-x-0 top-0 h-0.5"
-        style={{ background: item.rarity.color }}
+        className={`rar-${item.rarity.key} rar-bg absolute inset-x-0 top-0 h-0.5`}
       />
       <div
-        className="relative grid h-28 place-items-center p-3"
-        style={{ background: `radial-gradient(circle at 50% 55%, ${item.rarity.color}26, transparent 70%)` }}
+        className={`rar-${item.rarity.key} rar-glow relative grid h-28 place-items-center p-3`}
       >
         {item.icon ? (
           // eslint-disable-next-line @next/next/no-img-element

@@ -48,10 +48,10 @@ export function InventoryBreakdown({ items }: { items: InventoryItem[] }) {
                     {CATEGORY_LABELS[cat as keyof typeof CATEGORY_LABELS] ?? cat}
                   </span>
                   <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-ink-800">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-brand-600 to-brand-400"
-                      style={{ width: `${Math.max(2, pct)}%` }}
-                    />
+                    {/* SVG plotis yra atributas, ne style="", todėl tinka griežtai CSP */}
+                    <svg className="block h-full w-full" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden>
+                      <rect width={Math.max(2, pct)} height="1" className="fill-brand-500" />
+                    </svg>
                   </div>
                   <span className="w-24 shrink-0 text-right text-sm font-semibold tabular-nums text-ink-200">
                     <Money eur={val} />
@@ -202,7 +202,7 @@ function ItemCell({ item, linkToSkin = false }: { item: InventoryItem; linkToSki
       )}
       <div className="min-w-0">
         {label}
-        <span className="block text-[11px]" style={{ color: item.rarity.color }}>
+        <span className={`rar-${item.rarity.key} rar-text block text-[11px]`}>
           {item.rarity.label}
           {item.wear ? ` · ${wearShort(item.wear)}` : ""}
         </span>

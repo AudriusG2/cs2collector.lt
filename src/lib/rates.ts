@@ -17,8 +17,21 @@ const SOURCES: [string, (j: unknown) => Partial<Record<CurrencyCode, number>> | 
   ],
 ];
 
+// Kursai laikomi ir proceso atmintyje: puslapiai renderinami kiekvienai uzklausai,
+// tad nereikia kaskart kreiptis net i Next duomenu talpykla.
+const MEMO_MS = 6 * 60 * 60 * 1000;
+let memo: { at: number; rates: Rates } | null = null;
+
 /** Dienos valiutu kursai (ECB per Frankfurter, atsarginis — currency-api). Kesuojama parai. */
 export async function loadRates(): Promise<Rates> {
+  if (memo && Date.now() - memo.at < MEMO_MS) return memo.rates;
+  const rates = await fetchRates();
+  // Atsarginiai kursai neisimenami — kita uzklausa vel bandys tikrus.
+  if (rates !== FALLBACK) memo = { at: Date.now(), rates };
+  return rates;
+}
+
+async function fetchRates(): Promise<Rates> {
   for (const [url, pick] of SOURCES) {
     try {
       const res = await fetch(url, { next: { revalidate: DAY }, signal: AbortSignal.timeout(8000) });

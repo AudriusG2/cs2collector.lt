@@ -56,3 +56,20 @@ body {
 .rise {
   animation: rise 0.4s ease-out both;
 }
+
+/* Retumo spalvos klasėmis, ne style="" — kad CSP veiktų be 'unsafe-inline'.
+   Raktai sutampa su RARITY_BY_COLOR (src/lib/items.ts). */
+.rar-consumer { --rar: #b0c3d9; }
+.rar-industrial { --rar: #5e98d9; }
+.rar-milspec { --rar: #4b69ff; }
+.rar-restricted { --rar: #8847ff; }
+.rar-classified { --rar: #d32ce6; }
+.rar-covert { --rar: #eb4b4b; }
+.rar-rare { --rar: #e4ae39; }
+.rar-contraband { --rar: #ffd700; }
+.rar-unknown { --rar: #8b8f98; }
+.rar-bg { background: var(--rar); }
+.rar-text { color: var(--rar); }
+.rar-badge { background: color-mix(in srgb, var(--rar) 13%, transparent); color: var(--rar); }
+.rar-glow { background: radial-gradient(circle at 50% 55%, color-mix(in srgb, var(--rar) 15%, transparent), transparent 70%); }
+.rar-hero { background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--rar) 13%, transparent), var(--color-ink-900) 70%); }

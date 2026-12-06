@@ -1,10 +1,25 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { cache } from "react";
 import { enrich } from "./items";
 import type { Item, PriceSnapshot } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), "data");
+
+/**
+ * Duomenu failai keiciasi tik su nauju diegimu, todel kiekvienas ikeliamas viena karta
+ * per serverio procesa (ne per uzklausa). Puslapiai renderinami kiekvienai uzklausai
+ * (CSP nonce), tad be sito kas karta butu is naujo skaitomi keli MB JSON.
+ * Nepavykes ikelimas (null) neisimenamas — kita uzklausa bandys dar karta.
+ */
+function once<T>(load: () => Promise<{ value: T; ok: boolean }>): () => Promise<T> {
+  let pending: Promise<{ value: T; ok: boolean }> | null = null;
+  return async () => {
+    pending ??= load();
+    const res = await pending;
+    if (!res.ok) pending = null;
+    return res.value;
+  };
+}
 
 export type PriceDb = {
   updated: string;
@@ -15,42 +30,59 @@ export type PriceDb = {
 
 const EMPTY: PriceDb = { updated: new Date(0).toISOString(), total: 0, items: [], byHash: new Map() };
 
-/** Ikelia kainu momentine kopija. Kesuojama vienam uzklausos ciklui. */
-export const loadPrices = cache(async (): Promise<PriceDb> => {
+/** Ikelia kainu momentine kopija (viena karta per procesa). */
+export const loadPrices = once(async (): Promise<{ value: PriceDb; ok: boolean }> => {
   try {
     const raw = await readFile(path.join(DATA_DIR, "prices.json"), "utf8");
     const snap = JSON.parse(raw) as PriceSnapshot;
     const items = snap.items.map(enrich);
     return {
-      updated: snap.updated,
-      total: snap.total || items.length,
-      items,
-      byHash: new Map(items.map((i) => [i.h, i])),
+      ok: true,
+      value: {
+        updated: snap.updated,
+        total: snap.total || items.length,
+        items,
+        byHash: new Map(items.map((i) => [i.h, i])),
+      },
     };
   } catch {
-    return EMPTY;
+    return { ok: false, value: EMPTY };
   }
 });
 
-/** Kainos istorija: [{ date, eur }] konkreciai prekei */
-export const loadHistory = cache(async (hash: string): Promise<{ date: string; eur: number }[]> => {
+type HistoryPoint = { date: string; eur: number };
+
+/**
+ * Paskutiniu 60 dienu istorija visoms prekems: hash -> [{ date, eur }].
+ * ~60 failu po ~0,5 MB perskaitomi viena karta per procesa (~0,15 s), o ne kiekvienam puslapiui.
+ */
+const loadHistoryIndex = once(async (): Promise<{ value: Map<string, HistoryPoint[]>; ok: boolean }> => {
+  const byHash = new Map<string, HistoryPoint[]>();
   try {
     const idx = JSON.parse(await readFile(path.join(DATA_DIR, "history", "index.json"), "utf8")) as string[];
-    const dates = idx.slice(-60);
-    const out: { date: string; eur: number }[] = [];
-    for (const d of dates) {
+    for (const d of idx.slice(-60)) {
       try {
         const day = JSON.parse(await readFile(path.join(DATA_DIR, "history", `${d}.json`), "utf8")) as Record<string, number>;
-        if (day[hash] != null) out.push({ date: d, eur: day[hash] / 100 });
+        for (const [hash, cents] of Object.entries(day)) {
+          if (cents == null) continue;
+          let arr = byHash.get(hash);
+          if (!arr) byHash.set(hash, (arr = []));
+          arr.push({ date: d, eur: cents / 100 });
+        }
       } catch {
         /* praleidziam sugadinta diena */
       }
     }
-    return out;
+    return { ok: true, value: byHash };
   } catch {
-    return [];
+    return { ok: false, value: byHash };
   }
 });
+
+/** Kainos istorija: [{ date, eur }] konkreciai prekei */
+export async function loadHistory(hash: string): Promise<HistoryPoint[]> {
+  return (await loadHistoryIndex()).get(hash) ?? [];
+}
 
 export type SearchOpts = {
   q?: string;
@@ -103,7 +135,7 @@ const BUFF_MAX_RATIO = 3;
 const BUFF_MAX_AGE_DAYS = 90;
 
 /** Buff.market kainos (data/buff.json). Jei failo nera — tuscia baze, svetaine veikia toliau. */
-export const loadBuff = cache(async (): Promise<BuffDb> => {
+export const loadBuff = once(async (): Promise<{ value: BuffDb; ok: boolean }> => {
   try {
     const raw = JSON.parse(await readFile(path.join(DATA_DIR, "buff.json"), "utf8")) as {
       updated: string;
@@ -119,9 +151,9 @@ export const loadBuff = cache(async (): Promise<BuffDb> => {
     const minStamp = Number(
       new Date(Date.now() - BUFF_MAX_AGE_DAYS * 86_400_000).toISOString().slice(0, 10).replaceAll("-", ""),
     );
-    return { updated: raw.updated, usdEur: raw.usdEur, byHash, minStamp };
+    return { ok: true, value: { updated: raw.updated, usdEur: raw.usdEur, byHash, minStamp } };
   } catch {
-    return { updated: null, usdEur: null, byHash: new Map(), minStamp: 0 };
+    return { ok: false, value: { updated: null, usdEur: null, byHash: new Map(), minStamp: 0 } };
   }
 });
 
@@ -135,7 +167,7 @@ export type SteamAllDb = {
  * turi tik ~3 800 populiariausiu su paveiksleliais — sis failas uzpildo likusias,
  * kad inventoriaus ir saugyklu pigus/retesni daiktai irgi gautu Steam kaina.
  */
-export const loadSteamAll = cache(async (): Promise<SteamAllDb> => {
+export const loadSteamAll = once(async (): Promise<{ value: SteamAllDb; ok: boolean }> => {
   try {
     const raw = JSON.parse(await readFile(path.join(DATA_DIR, "steam-all.json"), "utf8")) as {
       updated: string;
@@ -144,9 +176,9 @@ export const loadSteamAll = cache(async (): Promise<SteamAllDb> => {
     const byHash = new Map(
       Object.entries(raw.items).map(([hash, [cents, listings]]) => [hash, { eur: cents / 100, listings }]),
     );
-    return { updated: raw.updated, byHash };
+    return { ok: true, value: { updated: raw.updated, byHash } };
   } catch {
-    return { updated: null, byHash: new Map() };
+    return { ok: false, value: { updated: null, byHash: new Map() } };
   }
 });
 
@@ -169,7 +201,7 @@ export type PriceLookup = {
 };
 
 /** Sujungia visas kainu bazes i viena paieska pagal market_hash_name */
-export const loadPriceLookup = cache(async (): Promise<PriceLookup> => {
+export async function loadPriceLookup(): Promise<PriceLookup> {
   const [db, all, buff] = await Promise.all([loadPrices(), loadSteamAll(), loadBuff()]);
   return {
     quote: (hash) => {
@@ -188,7 +220,7 @@ export const loadPriceLookup = cache(async (): Promise<PriceLookup> => {
     updated: db.updated,
     buffUpdated: buff.updated,
   };
-});
+}
 
 /**
  * Kaina su atsargine: pirmiausia pageidaujamas saltinis, o jei jo kainos nera —

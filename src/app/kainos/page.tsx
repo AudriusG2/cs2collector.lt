@@ -131,7 +131,7 @@ export default async function KainosPage({ searchParams }: { searchParams: SP })
           Visi retumai
         </Chip>
         {ALL_RARITIES.map((r) => (
-          <Chip key={r.key} href={qs({ retumas: r.key, p: 1 })} active={rarity === r.key} dot={r.color}>
+          <Chip key={r.key} href={qs({ retumas: r.key, p: 1 })} active={rarity === r.key} dot={r.key}>
             {r.label}
           </Chip>
         ))}
@@ -208,7 +208,7 @@ function Chip({
           : "border-ink-700 bg-ink-850/60 text-ink-300 hover:border-ink-600 hover:text-white"
       }`}
     >
-      {dot && <span className="size-2 rounded-full" style={{ background: dot }} />}
+      {dot && <span className={`rar-${dot} rar-bg size-2 rounded-full`} />}
       {children}
     </Link>
   );

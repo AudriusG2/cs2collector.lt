@@ -5,9 +5,9 @@ import { PriceChart } from "@/components/PriceChart";
 import { formatNum } from "@/lib/format";
 import { Money } from "@/components/Currency";
 
-// Saugyklu serverio adresas — viesas (ne slaptas). Perrasomas per NEXT_PUBLIC_STORAGE_URL.
-const STORAGE_URL =
-  process.env.NEXT_PUBLIC_STORAGE_URL?.replace(/\/$/, "") || "https://cs2collector-storage.fly.dev";
+// Saugyklu serveris pasiekiamas per svetaine: /api/storage/* src/proxy.ts perduoda i Fly.
+// Tas pats adresas (cs2collector.lt), todel CSP connect-src uztenka 'self'.
+const STORAGE_ENABLED = true;
 
 type Priced = {
   hash: string;
@@ -259,21 +259,21 @@ export function ManoPanel({
     pollRef.current = null;
     const id = sessionRef.current;
     sessionRef.current = null;
-    if (id && STORAGE_URL) {
+    if (id && STORAGE_ENABLED) {
       // Paprasom serverio pamirsti sesija (raktas ir taip jau sunaikintas)
-      fetch(`${STORAGE_URL}/api/storage/${id}`, { method: "POST", keepalive: true }).catch(() => {});
+      fetch(`/api/storage/${id}`, { method: "POST", keepalive: true }).catch(() => {});
     }
   }, []);
 
   useEffect(() => () => stopOnline(), [stopOnline]);
 
   const startOnline = useCallback(async () => {
-    if (!STORAGE_URL) return;
+    if (!STORAGE_ENABLED) return;
     setOnlineError(null);
     setQrPng(null);
     setOnline("starting");
     try {
-      const res = await fetch(`${STORAGE_URL}/api/storage/start`, { method: "POST" });
+      const res = await fetch(`/api/storage/start`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? "Nepavyko pradėti");
       sessionRef.current = data.id;
@@ -284,7 +284,7 @@ export function ManoPanel({
         const id = sessionRef.current;
         if (!id) return;
         try {
-          const r = await fetch(`${STORAGE_URL}/api/storage/${id}`);
+          const r = await fetch(`/api/storage/${id}`);
           const j = await r.json();
           if (j.state === "confirming") setOnline("confirming");
           else if (j.state === "reading") setOnline("reading");
@@ -391,7 +391,7 @@ export function ManoPanel({
       <section className="rounded-xl border border-ink-700 bg-ink-850/60 p-5">
         <h2 className="text-lg font-bold text-white">Storage Unit saugyklos</h2>
         <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-400">
-          {STORAGE_URL
+          {STORAGE_ENABLED
             ? "Steam neleidžia svetainėms tiesiogiai matyti, kas yra tavo saugyklose. Nuskenuok QR kodą Steam telefono programėle — saugyklas perskaitysime už tave. Slaptažodžio vesti nereikia, daiktai nekeičiami."
             : "Steam neleidžia svetainėms tiesiogiai matyti, kas yra tavo saugyklose. Jas nuskaito nedidelė programa tavo kompiuteryje — žr. žemiau."}
         </p>
@@ -406,7 +406,7 @@ export function ManoPanel({
         )}
         {busy && <p className="mt-4 text-sm text-brand-400">Įkeliamos saugyklos…</p>}
 
-        {STORAGE_URL && !storage && !onlineBusy && (
+        {STORAGE_ENABLED && !storage && !onlineBusy && (
           <button
             type="button"
             onClick={startOnline}
@@ -439,7 +439,7 @@ export function ManoPanel({
 
         {storage && (
           <div className="mt-5 flex flex-col gap-4">
-            {STORAGE_URL && !onlineBusy && (
+            {STORAGE_ENABLED && !onlineBusy && (
               <button type="button" onClick={startOnline} className="self-start text-xs text-brand-400 underline hover:text-brand-300">
                 Atnaujinti saugyklas (nuskaityti iš naujo)
               </button>

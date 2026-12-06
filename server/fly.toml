@@ -1,6 +1,6 @@
 # cs2collector.lt saugyklu serveris (Fly.io)
 app = "cs2collector-storage"
-primary_region = "fra"
+primary_region = "lhr"
 
 [build]
 

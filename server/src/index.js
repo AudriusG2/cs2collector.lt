@@ -15,7 +15,7 @@
  *  - tik skaitymas: jokie daiktai neperkeliami, neparduodami, nekeiciami.
  */
 import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import QRCode from "qrcode";
 import { DEF_STORAGE_UNIT, resolveHash } from "./resolve.js";
@@ -43,7 +43,18 @@ const START_LIMIT = Number(process.env.START_LIMIT ?? 3);
 const START_WINDOW_MS = 10 * 60 * 1000;
 const startsByIp = new Map(); // ip -> laiku sarasas
 
+// Svetaine (Vercel, src/proxy.ts) persiuncia /api/storage/* cia, tad Fly-Client-IP tada yra
+// Vercel serverio IP. Tikraji lankytojo IP svetaine atsiuncia X-Client-IP antrasteje kartu su
+// slaptu PROXY_KEY — tik su teisingu raktu ja pasitikim.
+const PROXY_KEY = Buffer.from(process.env.PROXY_KEY || "");
+
+function fromProxy(req) {
+  const got = Buffer.from(String(req.headers["x-proxy-key"] || ""));
+  return PROXY_KEY.length > 0 && got.length === PROXY_KEY.length && timingSafeEqual(got, PROXY_KEY);
+}
+
 function clientIp(req) {
+  if (fromProxy(req) && req.headers["x-client-ip"]) return String(req.headers["x-client-ip"]);
   // Fly.io proxy pats nustato Fly-Client-IP; kitu antrasciu (X-Forwarded-For) nepasitikim
   return String(req.headers["fly-client-ip"] || req.socket.remoteAddress || "unknown");
 }

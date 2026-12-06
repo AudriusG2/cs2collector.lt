@@ -86,7 +86,6 @@ export default async function SkinPage({ params }: { params: Params }) {
   const marketUrl = `https://steamcommunity.com/market/listings/730/${encodeURIComponent(item.h)}`;
   const first = history[0]?.eur;
   const change = first && first > 0 ? ((item.eur - first) / first) * 100 : null;
-  const heroBg = `radial-gradient(circle at 50% 45%, ${item.rarity.color}22, var(--color-ink-900) 70%)`;
   const image = bigIcon(item.icon);
 
   const jsonLd = {
@@ -119,8 +118,7 @@ export default async function SkinPage({ params }: { params: Params }) {
 
       <div className="grid gap-6 md:grid-cols-[300px_1fr]">
         <div
-          className="grid aspect-square place-items-center rounded-2xl border border-ink-700 p-8"
-          style={{ background: heroBg }}
+          className={`rar-${item.rarity.key} rar-hero grid aspect-square place-items-center rounded-2xl border border-ink-700 p-8`}
         >
           {image ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -138,8 +136,7 @@ export default async function SkinPage({ params }: { params: Params }) {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className="rounded-md px-2 py-1 text-[11px] font-bold uppercase tracking-wide"
-                style={{ background: `${item.rarity.color}22`, color: item.rarity.color }}
+                className={`rar-${item.rarity.key} rar-badge rounded-md px-2 py-1 text-[11px] font-bold uppercase tracking-wide`}
               >
                 {item.rarity.label}
               </span>
