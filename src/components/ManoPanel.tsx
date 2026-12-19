@@ -360,10 +360,10 @@ export function ManoPanel({
         <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-400">Visa kolekcija</p>
         <p className="mt-1 text-4xl font-black tabular-nums text-white"><Money eur={grand} /></p>
         <p className="mt-1 text-sm text-ink-300">
-          Inventorius <Money eur={inventoryEur ?? 0} />
+          Inventorius {inventoryEur != null ? <Money eur={inventoryEur} /> : <b className="text-red-300">nepavyko gauti</b>}
           {" + "}saugyklos {storage ? <Money eur={storageSteamFirst(storage)} /> : "neįkeltos"} · Steam kainomis*
         </p>
-        {(inventoryBuffEur != null || storage?.buffFirstEur != null) && (
+        {(inventoryBuffEur != null || (inventoryEur != null && storage?.buffFirstEur != null)) && (
           <p className="mt-0.5 text-sm text-ink-400">
             Buff kainomis*: <b className="text-brand-400"><Money eur={grandBuff} /></b> (inventorius{" "}
             <Money eur={inventoryBuffEur ?? inventoryEur ?? 0} />

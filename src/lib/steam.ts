@@ -121,26 +121,6 @@ type ModernInventory = {
   }[];
 };
 
-/** Senasis /profiles/<id>/inventory/json/730/2 formatas */
-type LegacyInventory = {
-  success?: boolean;
-  Error?: string;
-  rgInventory?: Record<string, { classid: string; instanceid: string; amount: string }>;
-  rgDescriptions?: Record<
-    string,
-    {
-      market_hash_name: string;
-      name: string;
-      icon_url: string;
-      type: string;
-      name_color?: string;
-      tradable: number;
-      marketable?: number;
-      descriptions?: { value?: string }[];
-    }
-  >;
-};
-
 /**
  * Storage Unit turinio Steam viesai neatiduoda — matomas tik daiktu kiekis
  * aprasymo eiluteje „Number of Items: 245". Ta skaiciu ir istraukiam, kad
@@ -191,91 +171,64 @@ function fromModern(json: ModernInventory): NormalisedEntry[] | null {
   return out.size ? [...out.values()] : null;
 }
 
-function fromLegacy(json: LegacyInventory): NormalisedEntry[] | null {
-  const assets = Object.values(json.rgInventory ?? {});
-  const descs = json.rgDescriptions ?? {};
-  if (!assets.length || !Object.keys(descs).length) return null;
-  const out = new Map<string, NormalisedEntry>();
-  for (const a of assets) {
-    const d = descs[`${a.classid}_${a.instanceid}`];
-    if (!d?.market_hash_name) continue;
-    const amount = Number(a.amount) || 1;
-    const cur = out.get(d.market_hash_name);
-    if (cur) {
-      cur.count += amount;
-      cur.storedCount += storedCountOf(d);
-    } else {
-      out.set(d.market_hash_name, {
-        hash: d.market_hash_name,
-        name: d.name,
-        icon: d.icon_url,
-        type: d.type,
-        color: d.name_color ?? "",
-        tradable: d.tradable === 1,
-        marketable: d.marketable === 1,
-        count: amount,
-        storedCount: storedCountOf(d),
-      });
-    }
-  }
-  return out.size ? [...out.values()] : null;
-}
-
-async function get(url: string) {
-  return steamFetch(url, { headers: HEADERS, timeoutMs: 25_000, revalidate: 900 });
-}
+const STORAGE_UPSTREAM = (process.env.STORAGE_UPSTREAM || "https://cs2collector-storage.fly.dev").replace(/\/$/, "");
 
 /**
- * Senasis galinis taskas vis dar atsako be autentifikacijos, todel bandomas
- * pirmas; naujasis lieka atsarginiu. Abu grieztai riboja uzklausu daznuma.
+ * Inventorius per musu saugyklu serveri (server/src/inventory.js): Steam riboja
+ * Vercel ir Cloudflare IP adresus, o jo — ne. Jis atsako ir is savo atminties.
  */
+function viaStorageServer(steamId: string, key: string) {
+  return fetch(`${STORAGE_UPSTREAM}/api/inventory/${steamId}`, {
+    headers: { "x-proxy-key": key },
+    signal: AbortSignal.timeout(32_000),
+    cache: "no-store",
+  });
+}
+
+/** Atsarginis kelias — per iprasta Steam proxy (fetcher.ts) */
+function viaSteamProxy(steamId: string) {
+  return steamFetch(`https://steamcommunity.com/inventory/${steamId}/730/2?l=english&count=2000`, {
+    headers: HEADERS,
+    timeoutMs: 10_000,
+    revalidate: 900,
+  });
+}
+
 async function fetchEntries(steamId: string): Promise<NormalisedEntry[]> {
   let sawRateLimit = false;
-  let sawPrivate = false;
+  let sawFailure = false;
 
-  // 1) Senasis formatas
-  try {
-    const res = await get(`https://steamcommunity.com/profiles/${steamId}/inventory/json/730/2`);
-    if (res.status === 429) sawRateLimit = true;
-    else if (res.ok) {
-      const json = (await res.json().catch(() => null)) as LegacyInventory | null;
-      if (json) {
-        if (json.success === false) {
-          if (/private/i.test(json.Error ?? "")) sawPrivate = true;
-        } else {
-          const entries = fromLegacy(json);
-          if (entries) return entries;
-        }
-      }
-    } else if (res.status === 403) sawPrivate = true;
-  } catch {
-    /* krentam i antra varianta */
-  }
+  const key = process.env.PROXY_KEY;
+  const sources = [...(key ? [() => viaStorageServer(steamId, key)] : []), () => viaSteamProxy(steamId)];
 
-  // 2) Naujasis formatas
-  try {
-    const res = await get(`https://steamcommunity.com/inventory/${steamId}/730/2?l=english&count=2000`);
-    if (res.status === 429 || res.status === 401) sawRateLimit = true;
-    else if (res.status === 403) sawPrivate = true;
-    else if (res.ok) {
-      const json = (await res.json().catch(() => null)) as ModernInventory | null;
-      const entries = json ? fromModern(json) : null;
-      if (entries) return entries;
+  for (const source of sources) {
+    try {
+      const res = await source();
+      if (res.status === 403)
+        throw new SteamError(
+          "Inventorius privatus — Steam nustatymuose padaryk jį viešą ir pabandyk vėl",
+          "private",
+        );
+      if (res.status === 429 || res.status === 401) sawRateLimit = true;
+      else if (res.ok) {
+        const json = (await res.json()) as ModernInventory | null;
+        const entries = json ? fromModern(json) : null;
+        if (entries) return entries;
+        // Steam atsake, bet daiktu nera — kito saltinio klausti nebereikia
+        if (json) throw new SteamError("Inventorius tuščias", "empty");
+      } else sawFailure = true;
+    } catch (err) {
+      if (err instanceof SteamError) throw err;
+      sawFailure = true; // rysio klaida — bandom kita saltini
     }
-  } catch {
-    /* tesiam i klaidu apdorojima */
   }
 
-  if (sawPrivate)
-    throw new SteamError(
-      "Inventorius privatus — Steam nustatymuose padaryk jį viešą ir pabandyk vėl",
-      "private",
-    );
   if (sawRateLimit)
     throw new SteamError(
       "Steam šiuo metu riboja užklausas iš mūsų serverio. Pabandyk po kelių minučių.",
       "ratelimit",
     );
+  if (sawFailure) throw new SteamError("Steam šiuo metu nepasiekiamas. Pabandyk po kelių minučių.", "network");
   throw new SteamError("Inventorius tuščias arba nepasiekiamas", "empty");
 }
 

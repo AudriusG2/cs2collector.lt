@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import QRCode from "qrcode";
+import { getInventory } from "./inventory.js";
 import { DEF_STORAGE_UNIT, resolveHash } from "./resolve.js";
 
 const require = createRequire(import.meta.url);
@@ -34,6 +35,7 @@ const PORT = Number(process.env.PORT ?? 8787);
 const MAP_URL = process.env.CS2C_MAP_URL ?? "https://cs2collector.lt/item-map.json";
 const CS2_APP_ID = 730;
 const GC_TIMEOUT_MS = 90_000;
+const BUSY_MESSAGE = "Tavo Steam paskyra šiuo metu žaidžia. Uždaryk žaidimą ir nuskaityk saugyklas dar kartą.";
 const SESSION_TTL_MS = 6 * 60 * 1000; // sesija gyvuoja ne ilgiau nei 6 min
 const MAX_ACTIVE = Number(process.env.MAX_ACTIVE ?? 20);
 
@@ -141,21 +143,55 @@ async function readCaskets(refreshToken, session) {
   const csgo = new GlobalOffensive(client);
   session.client = client;
 
-  const waitFor = (emitter, event, ms, label) =>
-    new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`${label}: laukimas baigėsi`)), ms);
-      emitter.once(event, (...a) => {
-        clearTimeout(t);
-        resolve(a);
-      });
+  // Diagnostika serverio zurnale: tik busenos, jokiu raktu ar SteamID
+  const tag = session.id.slice(0, 8);
+  const log = (...a) => console.log(`[${tag}]`, ...a);
+
+  // Steam/CS2 klaidos ir atsijungimas nutraukia darba is karto su tikra priezastimi.
+  // Be siu klausytoju klaida dingdavo, o vartotojas po 90 s matydavo tik „laukimas baigėsi".
+  let fail;
+  const failed = new Promise((_, reject) => (fail = reject));
+  failed.catch(() => {}); // klaida gali ateiti, kai jos dar (ar jau) niekas nelaukia
+  client.on("error", (err) => {
+    log("Steam klaida:", err?.message, err?.eresult ?? "");
+    const replaced = err?.eresult === SteamUser.EResult.LoggedInElsewhere || err?.eresult === SteamUser.EResult.LogonSessionReplaced;
+    fail(new Error(replaced ? BUSY_MESSAGE : `Steam: ${err?.message || "nežinoma klaida"}`));
+  });
+  client.on("disconnected", (eresult, msg) => {
+    log("Steam atjunge:", eresult, msg ?? "");
+    fail(new Error("Steam nutraukė ryšį — pabandyk dar kartą"));
+  });
+  client.on("playingState", (blocked, app) => log("playingState: blocked", blocked, "app", app));
+  csgo.on("error", (err) => {
+    log("CS2 klaida:", err?.message, err?.code ?? "");
+    fail(new Error(`CS2: ${err?.message || "nežinoma klaida"}`));
+  });
+  csgo.on("connectionStatus", (status) => log("CS2 koordinatoriaus busena:", status));
+
+  const waitFor = (emitter, event, ms, message) => {
+    let t;
+    const ok = new Promise((resolve, reject) => {
+      t = setTimeout(() => reject(new Error(typeof message === "function" ? message() : message)), ms);
+      emitter.once(event, resolve);
     });
+    return Promise.race([ok, failed]).finally(() => clearTimeout(t));
+  };
 
   client.logOn({ refreshToken });
-  await waitFor(client, "loggedOn", 60_000, "Steam");
+  await waitFor(client, "loggedOn", 60_000, "Steam neatsako — pabandyk po kelių minučių");
   session.steamId = client.steamID.getSteamID64();
+  log("prisijungta prie Steam");
+
+  // Steam leidzia zaisti tik vienoje vietoje: jei vartotojas dabar zaidzia, CS2 mums neatsakys.
+  // Zaidimo neismetam — paprasom ji uzdaryti.
+  await new Promise((r) => setTimeout(r, 2_000)); // playingState ateina iskart po prisijungimo
+  if (client.playingState?.blocked) throw new Error(BUSY_MESSAGE);
 
   client.gamesPlayed([CS2_APP_ID]);
-  await waitFor(csgo, "connectedToGC", GC_TIMEOUT_MS, "CS2 koordinatorius");
+  await waitFor(csgo, "connectedToGC", GC_TIMEOUT_MS, () =>
+    client.playingState?.blocked ? BUSY_MESSAGE : "CS2 serveris neatsako. Uždaryk CS2, jei jis įjungtas, ir pabandyk po kelių minučių.",
+  );
+  log("prisijungta prie CS2 koordinatoriaus");
 
   const caskets = (csgo.inventory || []).filter((i) => i.def_index === DEF_STORAGE_UNIT);
   const units = [];
@@ -163,14 +199,12 @@ async function readCaskets(refreshToken, session) {
   const unresolvedSamples = []; // neatpazintu daiktu atributai vertimo klaidoms taisyti (be paskyros duomenu)
 
   for (const [idx, c] of caskets.entries()) {
-    const items = await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("Saugyklos laukimas baigėsi")), GC_TIMEOUT_MS);
-      csgo.getCasketContents(c.id, (err, list) => {
-        clearTimeout(t);
-        if (err) reject(err);
-        else resolve(list || []);
-      });
+    let t;
+    const contents = new Promise((resolve, reject) => {
+      t = setTimeout(() => reject(new Error("Saugyklos laukimas baigėsi")), GC_TIMEOUT_MS);
+      csgo.getCasketContents(c.id, (err, list) => (err ? reject(err) : resolve(list || [])));
     });
+    const items = await Promise.race([contents, failed]).finally(() => clearTimeout(t));
     const counts = new Map();
     for (const it of items) {
       const hash = resolveHash(it, map);
@@ -198,8 +232,7 @@ async function readCaskets(refreshToken, session) {
     });
   }
 
-  client.logOff();
-  session.client = null;
+  log(`nuskaityta saugyklu: ${units.length}, neatpazinta daiktu: ${unresolved}`);
   return { units, unresolved, unresolvedSamples };
 }
 
@@ -227,9 +260,17 @@ async function startSession(session) {
       session.unresolvedSamples = unresolvedSamples;
       session.state = "done";
     } catch (err) {
+      console.error(`[${session.id.slice(0, 8)}] nuskaityti nepavyko:`, err?.message || err);
       session.state = "error";
       session.error = err?.message || "Nepavyko perskaityti saugyklų";
     } finally {
+      // Atsijungiam visada, ir po klaidos — kad vartotojo paskyra neliktu „zaidzianti"
+      try {
+        session.client?.logOff?.();
+      } catch {
+        /* nieko */
+      }
+      session.client = null;
       session.refreshToken = null; // raktas sunaikinamas bet kuriuo atveju
       // Baigtos sesijos rezultatas dar palaikomas trumpai, kad narsykle spetu paimti
       session.expiresAt = Math.min(session.expiresAt, Date.now() + 60_000);
@@ -294,6 +335,16 @@ const server = createServer(async (req, res) => {
       return json(res, 502, { error: err?.message || "Nepavyko pradėti prisijungimo" });
     }
     return json(res, 200, { id, ...publicView(session) });
+  }
+
+  // Viesas inventorius svetainei: Steam riboja Vercel ir Cloudflare IP, o sio serverio — ne.
+  // Tik su PROXY_KEY, kad nevirstu atviru Steam proxy.
+  const inv = url.pathname.match(/^\/api\/inventory\/(7656119\d{10})$/);
+  if (req.method === "GET" && inv) {
+    if (!fromProxy(req)) return json(res, 404, { error: "Not found" });
+    const r = await getInventory(inv[1]);
+    res.writeHead(r.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    return res.end(r.body);
   }
 
   const m = url.pathname.match(/^\/api\/storage\/([0-9a-f-]{36})$/);
