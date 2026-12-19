@@ -35,7 +35,7 @@ const hashOf = (it) => it.market_hash_name || it.name;
 
 async function main() {
   console.log("Siunčiami šaltiniai…");
-  const [skins, stickers, crates, agents, keychains, collectibles, musicKits, graffiti, patches, keys, tools] =
+  const [skins, stickers, crates, agents, keychains, collectibles, musicKits, graffiti, patches, keys, tools, highlights] =
     await Promise.all(
       [
         "skins_not_grouped",
@@ -49,6 +49,7 @@ async function main() {
         "patches",
         "keys",
         "tools",
+        "highlights",
       ].map(load),
     );
 
@@ -59,7 +60,8 @@ async function main() {
   const skinMap = {};
   for (const s of skins) {
     const def = s.weapon?.weapon_id;
-    if (def == null) continue;
+    // Genuine P250 | X-Ray turi ta pati rakta kaip paprastas — paprasto neperrasom
+    if (def == null || s.genuine) continue;
     const paint = s.paint_index ? Number(s.paint_index) : 0;
     const wear = s.wear?.name != null && WEAR_IDX[s.wear.name] != null ? WEAR_IDX[s.wear.name] : "";
     skinMap[`${def}_${paint}_${wear}_${s.stattrak ? 1 : 0}_${s.souvenir ? 1 : 0}`] = hashOf(s);
@@ -68,7 +70,9 @@ async function main() {
   const byDef = (arr) => Object.fromEntries(arr.filter((i) => i.def_index != null).map((i) => [String(i.def_index), hashOf(i)]));
 
   // Paprasti daiktai, identifikuojami vien def_index
-  const defs = { ...byDef(tools), ...byDef(keys), ...byDef(collectibles), ...byDef(agents), ...byDef(crates) };
+  // „Souvenir Highlight Package" turi ta pati def_index kaip paprastas paketas — imam paprasta
+  const plainCrates = crates.filter((c) => !/Souvenir Highlight Package$/.test(c.name));
+  const defs = { ...byDef(tools), ...byDef(keys), ...byDef(collectibles), ...byDef(agents), ...byDef(plainCrates) };
 
   // Sealed Graffiti: skirtingos spalvos turi ta pati kit ID, bet skirtinga color_index
   const graffitiMap = {};
@@ -97,6 +101,7 @@ async function main() {
     patches: byDef(patches),
     graffiti: graffitiMap,
     keychains: byDef(keychains),
+    highlights: byDef(highlights),
     music,
   };
 

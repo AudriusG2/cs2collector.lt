@@ -233,6 +233,11 @@ async function readCaskets(refreshToken, session) {
   }
 
   log(`nuskaityta saugyklu: ${units.length}, neatpazinta daiktu: ${unresolved}`);
+  // Tik daiktu numeriai — pagal juos pataisomas atpazinimas (resolve.js)
+  for (const u of unresolvedSamples) {
+    const attrs = u.attributes.map((a) => `${a.def_index}=${a.uint32}`).join(" ");
+    log(`neatpazinta: def ${u.def_index} paint ${u.paint_index} stickers ${JSON.stringify(u.stickers?.map((x) => x.sticker_id) ?? null)} attr ${attrs}`);
+  }
   return { units, unresolved, unresolvedSamples };
 }
 
