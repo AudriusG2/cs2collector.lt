@@ -49,7 +49,7 @@ async function resolveVanity(vanity: string): Promise<string> {
   if (key) {
     const res = await steamFetch(
       `https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/?key=${key}&vanityurl=${encodeURIComponent(vanity)}`,
-      { headers: HEADERS, timeoutMs: 12_000, revalidate: 86_400 },
+      { headers: HEADERS, timeoutMs: 12_000, revalidate: 900 },
     ).catch(() => null);
     const json = (await res?.json().catch(() => null)) as
       | { response?: { success?: number; steamid?: string } }
@@ -62,7 +62,7 @@ async function resolveVanity(vanity: string): Promise<string> {
   const res = await steamFetch(`https://steamcommunity.com/id/${encodeURIComponent(vanity)}?xml=1`, {
     headers: HEADERS,
     timeoutMs: 12_000,
-    revalidate: 86_400,
+    revalidate: 900,
   }).catch(() => null);
   const xml = (await res?.text().catch(() => "")) ?? "";
   const m = xml.match(/<steamID64>(\d+)<\/steamID64>/);
@@ -75,7 +75,7 @@ export async function getProfile(steamId: string) {
     const res = await steamFetch(`https://steamcommunity.com/profiles/${steamId}?xml=1`, {
       headers: HEADERS,
       timeoutMs: 10_000,
-      revalidate: 86_400,
+      revalidate: 900,
     });
     const xml = await res.text();
     const name = xml.match(/<steamID><!\[CDATA\[(.*?)\]\]><\/steamID>/)?.[1] ?? null;

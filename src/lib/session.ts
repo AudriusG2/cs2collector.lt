@@ -10,7 +10,11 @@ import { cookies } from "next/headers";
  */
 
 export const SESSION_COOKIE = "cs2c_s";
-const MAX_AGE = 60 * 60 * 24 * 30; // 30 dienu
+/**
+ * Prisijungimas galioja tik kol puslapis atidarytas: KeepSession ji pratesia kas 45 s,
+ * o uzdarius puslapi slapukas pats nustoja galioti ir narsykle ji istrina.
+ */
+const MAX_AGE = 120; // sekundes
 
 function secret(): string {
   const s = process.env.SESSION_SECRET;
@@ -36,6 +40,8 @@ export function verifySessionValue(value: string | undefined): string | null {
 
   const exp = Number(expRaw);
   if (!Number.isFinite(exp) || exp < Date.now() / 1000) return null;
+  // Seni 30 dienu slapukai nebegalioja
+  if (exp > Date.now() / 1000 + MAX_AGE + 60) return null;
 
   let expected: string;
   try {

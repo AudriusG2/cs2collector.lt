@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { InventoryBreakdown } from "@/components/InventoryBreakdown";
+import { KeepSession } from "@/components/KeepSession";
 import { ManoPanel } from "@/components/ManoPanel";
 import { Stat } from "@/components/Stat";
 import { fallbackHint, formatNum, timeAgo } from "@/lib/format";
@@ -60,6 +61,7 @@ export default async function ManoPage({ searchParams }: { searchParams: SP }) {
           <p className="max-w-md text-center text-xs leading-relaxed text-ink-400">
             Prisijungimas vyksta oficialiame <b className="text-ink-300">steamcommunity.com</b> puslapyje.
             Tavo slaptažodžio mes nematome ir negauname — Steam mums patvirtina tik tavo SteamID.
+            Uždarius puslapį per 2 minutes būsi atjungtas automatiškai.
           </p>
         </div>
 
@@ -86,6 +88,7 @@ export default async function ManoPage({ searchParams }: { searchParams: SP }) {
 
   return (
     <div className="flex flex-col gap-8">
+      <KeepSession />
       <div className="flex flex-wrap items-center gap-4">
         {profile?.avatar && (
           // eslint-disable-next-line @next/next/no-img-element

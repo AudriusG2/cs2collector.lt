@@ -16,6 +16,10 @@ nereikėtų nieko diegti: jis tik nuskenuoja QR kodą svetainėje.
 
 - **Steam prisijungimo raktas laikomas tik atmintyje** ir tik tas kelias
   sekundes, kol skaitomos saugyklos. Niekur neįrašomas, po darbo ištrinamas.
+- Baigus, nutraukus ar uždarius puslapį raktas atšaukiamas Steam pusėje
+  (`Authentication.RevokeToken`) ir atsijungiama. Jei naršyklė nespėjo pranešti,
+  sesija nutraukiama po 20 s tylos (`SEEN_TTL_MS`).
+- Steam biblioteka į diską nerašo (`dataDirectory: null`), žurnale nėra asmens duomenų.
 - Naršyklei atiduodamas tik saugyklų sąrašas — niekada raktas.
 - Sesijos galioja ribotą laiką ir automatiškai išsivalo.
 - Kreiptis leidžiama tik iš `ALLOWED_ORIGINS` domenų.

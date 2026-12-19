@@ -265,7 +265,20 @@ export function ManoPanel({
     }
   }, []);
 
-  useEffect(() => () => stopOnline(), [stopOnline]);
+  // Uzdarius puslapi (ar isejus is jo) serveris is karto atjungia nuo Steam ir viska istrina
+  useEffect(() => {
+    const onHide = () => {
+      if (!sessionRef.current) return;
+      stopOnline();
+      setQrPng(null);
+      setOnline("idle");
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      stopOnline();
+    };
+  }, [stopOnline]);
 
   const startOnline = useCallback(async () => {
     if (!STORAGE_ENABLED) return;
@@ -296,10 +309,16 @@ export function ManoPanel({
                 items: u.items ?? [],
               }),
             );
-            const state = await importUnits(units);
-            const count = state.units.reduce((s, u) => s + u.count, 0);
-            setNotice(`Saugyklos įkeltos: ${state.units.length} saugyklos, ${formatNum(count)} daiktų.`);
-            setOnline("idle");
+            try {
+              const state = await importUnits(units);
+              const count = state.units.reduce((s, u) => s + u.count, 0);
+              setNotice(`Saugyklos įkeltos: ${state.units.length} saugyklos, ${formatNum(count)} daiktų.`);
+              setOnline("idle");
+            } catch (err) {
+              // Rezultatas serveryje jau istrintas — kartoti nera ko, todel klaida rodom
+              setOnlineError(err instanceof Error ? err.message : "Nepavyko įkainoti saugyklų.");
+              setOnline("error");
+            }
           } else if (j.state === "error" || j.state === "expired") {
             stopOnline();
             setOnlineError(j.error ?? "Nepavyko");
@@ -435,6 +454,13 @@ export function ManoPanel({
               Atšaukti
             </button>
           </div>
+        )}
+
+        {STORAGE_ENABLED && (
+          <p className="mt-3 text-xs leading-relaxed text-ink-400">
+            🔒 Prisijungimas naudojamas tik saugykloms perskaityti ir mūsų serveryje neišsaugomas. Baigus arba uždarius
+            puslapį iškart atjungiame tave nuo Steam. Saugyklų sąrašas lieka tik tavo naršyklėje.
+          </p>
         )}
 
         {storage && (

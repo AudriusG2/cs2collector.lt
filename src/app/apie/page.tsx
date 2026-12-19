@@ -70,8 +70,17 @@ export default async function ApiePage() {
 
       <Section title="Privatumas">
         <p>
-          Nereikalaujame jokių prisijungimų ir nesaugome tavo inventoriaus. Užklausa atliekama į
-          viešus Steam galinius taškus, rezultatas trumpam pakešuojamas našumui.
+          Asmens duomenų nerenkame ir duomenų bazės su žmonėmis neturime. Viešas Steam inventorius
+          ir profilio vardas laikomi tik laikinai (apie 15 minučių), kad puslapis veiktų greičiau.
+        </p>
+        <p>
+          „Mano kolekcija“ prisijungimas galioja tik kol puslapis atidarytas. Nuskaitant saugyklas Steam
+          prisijungimas naudojamas kelias sekundes, niekur neįrašomas, o baigus arba uždarius puslapį iškart
+          atjungiamas. Saugyklų sąrašas ir vertės istorija lieka tik tavo naršyklėje.
+        </p>
+        <p>
+          Lankytojus skaičiuojame be slapukų ir IP adreso neįrašome: naudojamas tik užkoduotas dienos
+          numeris, kuris po kelių dienų ištrinamas.
         </p>
       </Section>
 

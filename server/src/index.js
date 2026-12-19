@@ -8,9 +8,11 @@
  *
  * Sauguma:
  *  - Steam prisijungimo raktas (refresh token) laikomas TIK atmintyje ir TIK
- *    tas kelias sekundes, kol skaitomos saugyklos; niekur neirasomas, po darbo
- *    istrinamas;
- *  - sesijos galioja ribota laika ir automatiskai issivalo;
+ *    tas kelias sekundes, kol skaitomos saugyklos; i diska nerasoma nieko;
+ *  - baigus (ar nutraukus) raktas atsaukiamas paciame Steam ir atsijungiama;
+ *  - uzdarius puslapi sesija nutraukiama iskart, o jei narsykle nespejo
+ *    pranesti — po SEEN_TTL_MS, nes nustoja klausti busenos;
+ *  - zurnale nera jokiu asmens duomenu (SteamID, IP, zaidimu, saugyklu turinio);
  *  - kreiptis leidziama tik is leidziamu domenu (CORS allowlist);
  *  - tik skaitymas: jokie daiktai neperkeliami, neparduodami, nekeiciami.
  */
@@ -35,8 +37,13 @@ const PORT = Number(process.env.PORT ?? 8787);
 const MAP_URL = process.env.CS2C_MAP_URL ?? "https://cs2collector.lt/item-map.json";
 const CS2_APP_ID = 730;
 const GC_TIMEOUT_MS = 90_000;
+const CLOSED_MESSAGE = "Puslapis uždarytas";
+// Lipduko, muzikos, graffiti ir talismano rusies atributai
+const KIND_ATTRS = new Set([113, 166, 233, 299, 314, 321]);
 const BUSY_MESSAGE = "Tavo Steam paskyra šiuo metu žaidžia. Uždaryk žaidimą ir nuskaityk saugyklas dar kartą.";
 const SESSION_TTL_MS = 6 * 60 * 1000; // sesija gyvuoja ne ilgiau nei 6 min
+const SEEN_TTL_MS = Number(process.env.SEEN_TTL_MS ?? 20_000); // narsykle klausia kas 2,5 s; nutilo — puslapis uzdarytas
+const RESULT_TTL_MS = 15_000; // tiek laukiam, kol narsykle pasiims rezultata
 const MAX_ACTIVE = Number(process.env.MAX_ACTIVE ?? 20);
 
 // Vienas IP gali pradeti ne daugiau kaip START_LIMIT sesiju per START_WINDOW_MS,
@@ -114,36 +121,70 @@ function publicView(s) {
   };
 }
 
+/** Pamirsta sesija: istrina rezultata ir, jei dar skaitoma, nutraukia darba (raktas atsaukiamas readCaskets) */
 function destroySession(id) {
   const s = sessions.get(id);
   if (!s) return;
+  sessions.delete(id);
+  s.closed = true;
   try {
     s.login?.cancelLoginAttempt?.();
   } catch {
     /* nieko */
   }
-  try {
-    s.client?.logOff?.();
-  } catch {
-    /* nieko */
-  }
-  s.refreshToken = null; // aiskus rakto istrynimas
-  sessions.delete(id);
+  s.abort?.();
+  s.units = s.unresolvedSamples = s.steamId = s.qrPng = null;
 }
 
-// Periodinis pasenusiu sesiju valymas
+/**
+ * Atsaukia prisijungimo rakta paciame Steam (Authentication.RevokeToken), kad jis
+ * nebegaliotu net jei kas nors ji butu nugirdes, ir irenginys neliktu Steam paskyroje.
+ * steam-user tokio metodo neturi, todel zinute (token = 1, revoke_action = 2) sudedam patys.
+ */
+function revokeToken(client, token) {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve("be atsakymo"), REVOKE_TIMEOUT_MS);
+    const finish = (r) => {
+      clearTimeout(t);
+      resolve(r);
+    };
+    client.once("disconnected", () => finish("Steam atjunge"));
+    try {
+      const tok = Buffer.from(token, "utf8");
+      const len = [];
+      let n = tok.length;
+      for (; n > 127; n >>>= 7) len.push((n & 127) | 128);
+      len.push(n);
+      const body = Buffer.concat([Buffer.from([0x0a, ...len]), tok, Buffer.from([0x10, REVOKE_PERMANENT])]);
+      client._send(
+        { msg: EMSG_SERVICE_METHOD_CALL, proto: { target_job_name: "Authentication.RevokeToken#1" } },
+        body,
+        (_body, header) => finish(header?.proto?.eresult === 1 ? "OK" : `eresult ${header?.proto?.eresult}`),
+      );
+    } catch (err) {
+      finish(err?.message || "klaida");
+    }
+  });
+}
+const REVOKE_TIMEOUT_MS = 4_000;
+const REVOKE_PERMANENT = 1; // k_EAuthTokenRevokePermanent
+const EMSG_SERVICE_METHOD_CALL = 151; // EMsg.ServiceMethodCallFromClient
+
+const isStale = (s, now) => now > s.expiresAt || now - s.lastSeen > SEEN_TTL_MS;
+
+// Periodinis valymas: pasenusios sesijos ir nebereikalingi IP adresai
 setInterval(() => {
   const now = Date.now();
-  for (const [id, s] of sessions) if (now > s.expiresAt) destroySession(id);
-}, 30_000).unref();
+  for (const [id, s] of sessions) if (isStale(s, now)) destroySession(id);
+  for (const [ip, times] of startsByIp) if (now - times[times.length - 1] > START_WINDOW_MS) startsByIp.delete(ip);
+}, 5_000).unref();
 
 async function readCaskets(refreshToken, session) {
-  const map = await getItemMap();
-  const client = new SteamUser({ autoRelogin: false });
+  // dataDirectory: null — biblioteka pagal nutylejima raso failus i diska, mums to negalima
+  const client = new SteamUser({ autoRelogin: false, dataDirectory: null, saveAppTickets: false });
   const csgo = new GlobalOffensive(client);
-  session.client = client;
 
-  // Diagnostika serverio zurnale: tik busenos, jokiu raktu ar SteamID
+  // Diagnostika serverio zurnale: tik busenos, jokiu asmens duomenu
   const tag = session.id.slice(0, 8);
   const log = (...a) => console.log(`[${tag}]`, ...a);
 
@@ -161,7 +202,6 @@ async function readCaskets(refreshToken, session) {
     log("Steam atjunge:", eresult, msg ?? "");
     fail(new Error("Steam nutraukė ryšį — pabandyk dar kartą"));
   });
-  client.on("playingState", (blocked, app) => log("playingState: blocked", blocked, "app", app));
   csgo.on("error", (err) => {
     log("CS2 klaida:", err?.message, err?.code ?? "");
     fail(new Error(`CS2: ${err?.message || "nežinoma klaida"}`));
@@ -177,14 +217,38 @@ async function readCaskets(refreshToken, session) {
     return Promise.race([ok, failed]).finally(() => clearTimeout(t));
   };
 
+  // Uzdarius puslapi skaitymas nutraukiamas is karto
+  session.abort = () => fail(new Error(CLOSED_MESSAGE));
+  if (session.closed) session.abort();
+
+  const loggedOn = new Promise((resolve) => client.once("loggedOn", () => resolve(true)));
   client.logOn({ refreshToken });
-  await waitFor(client, "loggedOn", 60_000, "Steam neatsako — pabandyk po kelių minučių");
+  try {
+    await waitFor(client, "loggedOn", 60_000, "Steam neatsako — pabandyk po kelių minučių");
+    log("prisijungta prie Steam");
+    return await readUnits(client, csgo, session, { log, failed, waitFor });
+  } finally {
+    // Visada, ir po klaidos ar uzdaryto puslapio: atsaukiam rakta ir atsijungiam.
+    // Jei puslapis uzdarytas dar nespejus prisijungti — palaukiam, nes kitaip rakto neatsauktume.
+    const on = client.steamID || (await Promise.race([loggedOn, new Promise((r) => setTimeout(r, 10_000, false))]));
+    if (on) log("raktas atsauktas:", await revokeToken(client, refreshToken));
+    try {
+      client.logOff();
+    } catch {
+      /* nieko */
+    }
+    csgo.inventory = null;
+  }
+}
+
+/** Perskaito saugyklas per jau prisijungusi klienta */
+async function readUnits(client, csgo, session, { log, failed, waitFor }) {
+  const map = await getItemMap();
   session.steamId = client.steamID.getSteamID64();
-  log("prisijungta prie Steam");
 
   // Steam leidzia zaisti tik vienoje vietoje: jei vartotojas dabar zaidzia, CS2 mums neatsakys.
   // Zaidimo neismetam — paprasom ji uzdaryti.
-  await new Promise((r) => setTimeout(r, 2_000)); // playingState ateina iskart po prisijungimo
+  await Promise.race([new Promise((r) => setTimeout(r, 2_000)), failed]); // playingState ateina iskart po prisijungimo
   if (client.playingState?.blocked) throw new Error(BUSY_MESSAGE);
 
   client.gamesPlayed([CS2_APP_ID]);
@@ -232,12 +296,16 @@ async function readCaskets(refreshToken, session) {
     });
   }
 
-  log(`nuskaityta saugyklu: ${units.length}, neatpazinta daiktu: ${unresolved}`);
-  // Tik daiktu numeriai — pagal juos pataisomas atpazinimas (resolve.js)
-  for (const u of unresolvedSamples) {
-    const attrs = u.attributes.map((a) => `${a.def_index}=${a.uint32}`).join(" ");
-    log(`neatpazinta: def ${u.def_index} paint ${u.paint_index} stickers ${JSON.stringify(u.stickers?.map((x) => x.sticker_id) ?? null)} attr ${attrs}`);
-  }
+  log("saugyklos nuskaitytos");
+  // Neatpazintu daiktu RUSYS (be sesijos zymos ir be unikaliu atributu, kaip sablonas ar
+  // nusidevejimas) — pagal jas pataisomas resolve.js, o zmogaus is ju nustatyti neimanoma
+  const kinds = new Set(
+    unresolvedSamples.map((u) => {
+      const attrs = u.attributes.filter((a) => KIND_ATTRS.has(a.def_index)).map((a) => `${a.def_index}=${a.uint32}`);
+      return [`def ${u.def_index}`, `paint ${u.paint_index}`, ...attrs].join(" ");
+    }),
+  );
+  for (const k of kinds) console.log("neatpazinta daikto rusis:", k);
   return { units, unresolved, unresolvedSamples };
 }
 
@@ -256,10 +324,12 @@ async function startSession(session) {
 
   login.on("authenticated", async () => {
     const refreshToken = login.refreshToken;
+    login.refreshToken = null;
     session.login = null;
     session.state = "reading";
     try {
       const { units, unresolved, unresolvedSamples } = await readCaskets(refreshToken, session);
+      if (session.closed) return; // puslapis uzdarytas — rezultato nebelaikom
       session.units = units;
       session.unresolvedCount = unresolved;
       session.unresolvedSamples = unresolvedSamples;
@@ -269,16 +339,9 @@ async function startSession(session) {
       session.state = "error";
       session.error = err?.message || "Nepavyko perskaityti saugyklų";
     } finally {
-      // Atsijungiam visada, ir po klaidos — kad vartotojo paskyra neliktu „zaidzianti"
-      try {
-        session.client?.logOff?.();
-      } catch {
-        /* nieko */
-      }
-      session.client = null;
-      session.refreshToken = null; // raktas sunaikinamas bet kuriuo atveju
+      session.abort = null;
       // Baigtos sesijos rezultatas dar palaikomas trumpai, kad narsykle spetu paimti
-      session.expiresAt = Math.min(session.expiresAt, Date.now() + 60_000);
+      session.expiresAt = Math.min(session.expiresAt, Date.now() + RESULT_TTL_MS);
     }
   });
 
@@ -309,7 +372,7 @@ function cors(req, res) {
 }
 
 const json = (res, code, body) => {
-  res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
+  res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
 };
 
@@ -326,12 +389,12 @@ const server = createServer(async (req, res) => {
   if (req.method === "POST" && url.pathname === "/api/storage/start") {
     // Isvalom pasenusias, kad MAX_ACTIVE riba butu teisinga
     const now = Date.now();
-    for (const [id, s] of sessions) if (now > s.expiresAt) destroySession(id);
+    for (const [id, s] of sessions) if (isStale(s, now)) destroySession(id);
     if (sessions.size >= MAX_ACTIVE) return json(res, 503, { error: "Serveris užimtas, pabandyk po minutės" });
     if (!allowStart(clientIp(req))) return json(res, 429, { error: "Per daug bandymų — pabandyk po kelių minučių" });
 
     const id = randomUUID();
-    const session = { id, state: "starting", expiresAt: Date.now() + SESSION_TTL_MS };
+    const session = { id, state: "starting", lastSeen: now, expiresAt: now + SESSION_TTL_MS };
     sessions.set(id, session);
     try {
       await startSession(session);
@@ -356,11 +419,12 @@ const server = createServer(async (req, res) => {
   if (req.method === "GET" && m) {
     const s = sessions.get(m[1]);
     if (!s) return json(res, 404, { state: "expired", error: "Sesija nebegalioja" });
+    s.lastSeen = Date.now();
     return json(res, 200, publicView(s));
   }
 
   if (req.method === "POST" && m) {
-    // Narsykle gali paprasyti pamirsti sesija (pvz. uzdarant langa)
+    // Narsykle praso pamirsti sesija: rezultatas paimtas, atsaukta arba puslapis uzdarytas
     destroySession(m[1]);
     return json(res, 200, { ok: true });
   }

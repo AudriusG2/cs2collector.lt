@@ -2,13 +2,11 @@
  * Viesas Steam inventorius svetainei (be prisijungimo).
  *
  * Steam riboja uzklausas pagal IP, todel:
- *  - sekmingas atsakymas laikomas atmintyje 15 min;
+ *  - sekmingas atsakymas laikomas tik atmintyje ir ne ilgiau kaip 15 min (tada istrinamas);
  *  - vienodos vienu metu atejusios uzklausos sujungiamos i viena;
- *  - tarp uzklausu i Steam daromas tarpas;
- *  - kai Steam riboja ar neatsako, atiduodamas paskutinis zinomas (iki 24 val.) atsakymas.
+ *  - tarp uzklausu i Steam daromas tarpas.
  */
 const FRESH_MS = 15 * 60 * 1000;
-const STALE_MS = 24 * 60 * 60 * 1000;
 const GAP_MS = 1_500;
 const MAX_WAIT_MS = 15_000; // ilgesnes eiles nelaukiam — svetaine vis tiek nutrauktu uzklausa
 const MAX_CACHE = 100; // ~150 KB vienam inventoriui
@@ -25,15 +23,17 @@ const cache = new Map(); // steamId -> { at, body }
 const inflight = new Map(); // steamId -> Promise
 let nextSlot = 0;
 
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, c] of cache) if (now - c.at >= FRESH_MS) cache.delete(id);
+}, 60_000).unref();
+
 const fail = (status, error) => ({ status, body: JSON.stringify({ error }) });
 
 async function load(steamId) {
-  const cached = cache.get(steamId);
-  const stale = cached && Date.now() - cached.at < STALE_MS ? { status: 200, body: cached.body } : null;
-
   const now = Date.now();
   const wait = Math.max(0, nextSlot - now);
-  if (wait > MAX_WAIT_MS) return stale ?? fail(429, "Per daug uzklausu");
+  if (wait > MAX_WAIT_MS) return fail(429, "Per daug uzklausu");
   nextSlot = now + wait + GAP_MS;
   if (wait) await new Promise((r) => setTimeout(r, wait));
 
@@ -55,10 +55,10 @@ async function load(steamId) {
       return fail(403, "Privatus");
     }
     console.error("Steam inventorius: HTTP", res.status);
-    return stale ?? fail(res.status === 401 ? 429 : res.status, "Steam klaida");
+    return fail(res.status === 401 ? 429 : res.status, "Steam klaida");
   } catch (err) {
     console.error("Steam inventorius:", err?.message || err);
-    return stale ?? fail(502, "Steam nepasiekiamas");
+    return fail(502, "Steam nepasiekiamas");
   }
 }
 
